@@ -1,0 +1,7 @@
+# glibc toolchain. The library only uses ancient libc symbols (checked by compile.sh),
+# so building against a recent glibc does not raise the runtime glibc requirement.
+FROM ubuntu:22.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      gcc libc6-dev binutils openjdk-17-jdk-headless \
+ && rm -rf /var/lib/apt/lists/*

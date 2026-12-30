@@ -1,0 +1,86 @@
+# Releases io.github.richardstartin:threadpool-diagnostics to Maven Central when a tag vX.Y.Z is pushed.
+#
+# 1. The full build.yml matrix runs for the release version: each libtpd.so is built on a runner of
+#    its architecture, and the agent jar assembled from all four is tested on every arch x libc x JDK.
+# 2. The final job collects the same native libraries, assembles the agent jar again, checks it is
+#    byte-identical to the jar that was tested, then signs it and uploads it to the Central Portal.
+#
+# Secrets (in the "maven-central" environment):
+#   MAVEN_CENTRAL_USERNAME, MAVEN_CENTRAL_PASSWORD  Central Portal user token
+#   MAVEN_SIGNING_KEY                               ASCII-armored GPG secret key
+#   MAVEN_SIGNING_KEY_PASSWORD                      its passphrase
+# Variable (optional): CENTRAL_PUBLISHING_TYPE = USER_MANAGED (default: confirm in the portal) or AUTOMATIC
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$' || echo "$version" | grep -q SNAPSHOT; then
+            echo "tag $TAG is not a release version (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Collect native libraries from the build matrix
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: build/native
+          merge-multiple: true
+      - name: Download the tested agent jar
+        uses: actions/download-artifact@v4
+        with:
+          name: jars
+          path: tested
+      - name: Assemble the agent jar with all native libraries
+        run: |
+          ls -l build/native/*/libtpd.so
+          ./gradlew shadowJar verifyAgentJar -Pversion="$VERSION"
+      - name: Check it is the jar that passed the test matrix
+        run: |
+          sha256sum build/libs/thread-pool-diagnostics-agent.jar tested/thread-pool-diagnostics-agent.jar
+          cmp build/libs/thread-pool-diagnostics-agent.jar tested/thread-pool-diagnostics-agent.jar
+      - name: Sign and upload to Maven Central
+        env:
+          ORG_GRADLE_PROJECT_centralPortalUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_centralPortalPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_SIGNING_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_centralPublishingType: ${{ vars.CENTRAL_PUBLISHING_TYPE || 'USER_MANAGED' }}
+        run: ./gradlew publishAllPublicationsToCentralPortal -Pversion="$VERSION"

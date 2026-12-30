@@ -1,0 +1,6 @@
+# musl test image: Alpine's own OpenJDK builds exist for both x86_64 and aarch64 (Temurin has no
+# aarch64 Alpine build of JDK 17).
+FROM alpine:3.23
+ARG JDK
+RUN apk add --no-cache openjdk${JDK}-jdk
+ENV PATH=/usr/lib/jvm/default-jvm/bin:$PATH
